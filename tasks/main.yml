@@ -1,0 +1,62 @@
+---
+- name: Ensure kubeconfig output dir exists (local)
+  file:
+    path: "{{ k8s_kubeconfig_output_dir | default('/root/kubeconfigs') }}"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+  run_once: true
+
+# тянем CA и admin.conf с c1
+- name: Read cluster CA (on control-plane)
+  slurp:
+    src: /etc/kubernetes/pki/ca.crt
+  register: ca_slurp
+
+- name: Save CA b64
+  set_fact:
+    cluster_ca_b64: "{{ ca_slurp.content }}"
+
+- name: Fetch admin.conf to controller
+  fetch:
+    src: /etc/kubernetes/admin.conf
+    dest: "/tmp/admin-{{ inventory_hostname }}.conf"
+    flat: true
+
+- name: Set local kubeconfig path
+  set_fact:
+    local_admin_conf: "/tmp/admin-{{ inventory_hostname }}.conf"
+
+- name: Check kubectl on controller
+  delegate_to: localhost
+  ansible.builtin.stat:
+    path: /usr/local/bin/kubectl
+  register: kubectl_local
+
+- name: Locate kubectl on remote
+  ansible.builtin.command: command -v kubectl
+  register: kubectl_remote
+  changed_when: false
+  when: not kubectl_local.stat.exists
+
+- name: Fetch kubectl to controller
+  ansible.builtin.fetch:
+    src: "{{ kubectl_remote.stdout }}"
+    dest: /usr/local/bin/kubectl
+    flat: true
+  when: not kubectl_local.stat.exists
+
+- name: Make kubectl executable
+  delegate_to: localhost
+  ansible.builtin.file:
+    path: /usr/local/bin/kubectl
+    mode: "0755"
+    state: file
+  when: not kubectl_local.stat.exists
+    
+- name: Per-namespace create (NS, SA, RBAC, quotas, limits, kubeconfig)
+  include_tasks: per_ns.yml
+  loop: "{{ k8s_dev_namespaces }}"
+  loop_control:
+    loop_var: ns
+

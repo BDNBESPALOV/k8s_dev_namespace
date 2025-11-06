@@ -1,0 +1,26 @@
+---
+k8s_dev_namespaces:
+  - name: dev-dmitry
+    create_kubeconfig: true
+    cpu_requests: "4"
+    mem_requests: "8Gi"
+    cpu_limits: "8"
+    mem_limits: "16Gi"
+    pods: 20
+    pvc: 5
+    storage: "100Gi"
+  - name: dev-team1
+    create_kubeconfig: false
+    cpu_requests: "2"
+    mem_requests: "4Gi"
+    cpu_limits: "4"
+    mem_limits: "8Gi"
+    pods: 15
+    pvc: 3
+    storage: "50Gi"
+
+# API сервер 
+k8s_api_server: "https://test:6443"
+k8s_cluster_name: "kubernetes"
+k8s_kubeconfig_output_dir: "/tmp/kubeconfigs"
+

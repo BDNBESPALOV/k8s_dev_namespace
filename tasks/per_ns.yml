@@ -1,0 +1,167 @@
+---
+- name: Set per-namespace vars
+  ansible.builtin.set_fact:
+    ns_name: "{{ ns.name }}"
+    sa_name: "{{ ns.name }}-sa"
+
+- name: Create namespace {{ ns_name }}
+  delegate_to: localhost
+  ansible.builtin.command:
+    cmd: kubectl --kubeconfig={{ local_admin_conf }} apply -f -
+  args:
+    stdin: |
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: {{ ns_name }}
+        labels:
+          purpose: dev
+  register: ns_apply
+  changed_when: "'created' in (ns_apply.stdout | default('')) or 'configured' in (ns_apply.stdout | default(''))"
+  failed_when: ns_apply.rc != 0
+
+- name: Create ServiceAccount {{ sa_name }}
+  delegate_to: localhost
+  ansible.builtin.command:
+    cmd: kubectl --kubeconfig={{ local_admin_conf }} apply -f -
+  args:
+    stdin: |
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: {{ sa_name }}
+        namespace: {{ ns_name }}
+  register: sa_apply
+  changed_when: "'created' in (sa_apply.stdout | default('')) or 'configured' in (sa_apply.stdout | default(''))"
+  failed_when: sa_apply.rc != 0
+
+- name: Create Role developer
+  delegate_to: localhost
+  ansible.builtin.command:
+    cmd: kubectl --kubeconfig={{ local_admin_conf }} apply -f -
+  args:
+    stdin: |
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: Role
+      metadata:
+        name: developer
+        namespace: {{ ns_name }}
+      rules:
+        - apiGroups: [""]
+          resources: [pods, pods/log, services, endpoints, configmaps, secrets, persistentvolumeclaims, events, resourcequotas, limitranges]
+          verbs: ["get","list","watch","create","update","patch","delete"]
+        - apiGroups: ["apps"]
+          resources: [deployments, statefulsets, daemonsets, replicasets]
+          verbs: ["get","list","watch","create","update","patch","delete"]
+        - apiGroups: ["batch"]
+          resources: [jobs, cronjobs]
+          verbs: ["get","list","watch","create","update","patch","delete"]
+        - apiGroups: ["networking.k8s.io"]
+          resources: [ingresses, networkpolicies]
+          verbs: ["get","list","watch","create","update","patch","delete"]
+        - apiGroups: ["rbac.authorization.k8s.io"]
+          resources: [roles, rolebindings]
+          verbs: ["get","list","watch"]
+        - apiGroups: [""]
+          resources: [serviceaccounts]
+          verbs: ["get","list","watch"]
+  register: role_apply
+  changed_when: "'created' in (role_apply.stdout | default('')) or 'configured' in (role_apply.stdout | default(''))"
+  failed_when: role_apply.rc != 0
+
+- name: Bind SA to developer role
+  delegate_to: localhost
+  ansible.builtin.command:
+    cmd: kubectl --kubeconfig={{ local_admin_conf }} apply -f -
+  args:
+    stdin: |
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: developer-binding
+        namespace: {{ ns_name }}
+      subjects:
+        - kind: ServiceAccount
+          name: {{ sa_name }}
+          namespace: {{ ns_name }}
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: Role
+        name: developer
+  register: rb_apply
+  changed_when: "'created' in (rb_apply.stdout | default('')) or 'configured' in (rb_apply.stdout | default(''))"
+  failed_when: rb_apply.rc != 0
+
+- name: Apply ResourceQuota
+  delegate_to: localhost
+  ansible.builtin.command:
+    cmd: kubectl --kubeconfig={{ local_admin_conf }} apply -f -
+  args:
+    stdin: |
+      apiVersion: v1
+      kind: ResourceQuota
+      metadata:
+        name: {{ ns_name }}-quota
+        namespace: {{ ns_name }}
+      spec:
+        hard:
+          pods: "{{ ns.pods | default('20') }}"
+          requests.cpu: "{{ ns.cpu_requests | default('2') }}"
+          requests.memory: "{{ ns.mem_requests | default('4Gi') }}"
+          limits.cpu: "{{ ns.cpu_limits | default('4') }}"
+          limits.memory: "{{ ns.mem_limits | default('8Gi') }}"
+          persistentvolumeclaims: "{{ ns.pvc | default('3') }}"
+          requests.storage: "{{ ns.storage | default('50Gi') }}"
+  register: rq_apply
+  changed_when: "'created' in (rq_apply.stdout | default('')) or 'configured' in (rq_apply.stdout | default(''))"
+  failed_when: rq_apply.rc != 0
+
+- name: Apply LimitRange
+  delegate_to: localhost
+  ansible.builtin.command:
+    cmd: kubectl --kubeconfig={{ local_admin_conf }} apply -f -
+  args:
+    stdin: |
+      apiVersion: v1
+      kind: LimitRange
+      metadata:
+        name: {{ ns_name }}-limits
+        namespace: {{ ns_name }}
+      spec:
+        limits:
+          - type: Container
+            default:
+              cpu: "500m"
+              memory: "512Mi"
+            defaultRequest:
+              cpu: "100m"
+              memory: "128Mi"
+            max:
+              cpu: "2"
+              memory: "2Gi"
+            min:
+              cpu: "50m"
+              memory: "64Mi"
+  register: lr_apply
+  changed_when: "'created' in (lr_apply.stdout | default('')) or 'configured' in (lr_apply.stdout | default(''))"
+  failed_when: lr_apply.rc != 0
+
+# Токен и kubeconfig — локально
+- name: Create token for {{ sa_name }} (k8s ≥1.24, local)
+  delegate_to: localhost
+  ansible.builtin.command:
+    cmd: kubectl --kubeconfig={{ local_admin_conf }} -n {{ ns_name }} create token {{ sa_name }} --duration=8760h
+  register: sa_token_cmd
+  changed_when: false
+  when: ns.create_kubeconfig | default(false)
+
+- name: Render kubeconfig for {{ ns_name }} (local)
+  delegate_to: localhost
+  ansible.builtin.template:
+    src: kubeconfig.j2
+    dest: "{{ k8s_kubeconfig_output_dir }}/{{ ns_name }}.kubeconfig"
+    mode: "0600"
+  vars:
+    sa_token: "{{ sa_token_cmd.stdout | default('') }}"
+  when: ns.create_kubeconfig | default(false)
+
